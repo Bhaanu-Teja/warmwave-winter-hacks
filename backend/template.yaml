@@ -1,0 +1,170 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: WarmWave - AI Cold-Wave Relief & Shelter Coordinator (Winter Hacks)
+
+Parameters:
+  BedrockModelId:
+    Type: String
+    Default: amazon.nova-micro-v1:0
+    Description: Amazon Bedrock model ID for AI triage and cold-wave advisories
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Timeout: 15
+    MemorySize: 256
+    CodeUri: src/
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref WarmWaveTable
+        BUCKET_NAME: !Ref WarmWaveMediaBucket
+        BEDROCK_MODEL_ID: !Ref BedrockModelId
+
+Resources:
+  WarmWaveApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+        AllowMethods:
+          - GET
+          - POST
+          - PATCH
+          - OPTIONS
+
+  WarmWaveTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+        - AttributeName: entity_type
+          AttributeType: S
+        - AttributeName: created_at
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: EntityTypeIndex
+          KeySchema:
+            - AttributeName: entity_type
+              KeyType: HASH
+            - AttributeName: created_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  WarmWaveMediaBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders:
+              - "*"
+            AllowedMethods:
+              - GET
+              - PUT
+              - HEAD
+            AllowedOrigins:
+              - "*"
+            MaxAge: 3000
+
+  RadarFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: radar.lambda_handler
+      Events:
+        Health:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmWaveApi
+            Path: /health
+            Method: GET
+        Radar:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmWaveApi
+            Path: /radar
+            Method: GET
+
+  ItemsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: items.lambda_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref WarmWaveTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource: "*"
+      Events:
+        ListItems:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmWaveApi
+            Path: /items
+            Method: GET
+        CreateItem:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmWaveApi
+            Path: /items
+            Method: POST
+        UpdateItem:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmWaveApi
+            Path: /items/{id}
+            Method: PATCH
+        SeedItems:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmWaveApi
+            Path: /seed
+            Method: POST
+        ShiftBriefing:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmWaveApi
+            Path: /briefing
+            Method: POST
+
+  UploadUrlFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: upload.lambda_handler
+      Policies:
+        - S3WritePolicy:
+            BucketName: !Ref WarmWaveMediaBucket
+        - S3ReadPolicy:
+            BucketName: !Ref WarmWaveMediaBucket
+      Events:
+        GetUploadUrl:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WarmWaveApi
+            Path: /upload-url
+            Method: POST
+
+Outputs:
+  ApiUrl:
+    Description: HTTP API endpoint URL
+    Value: !Sub "https://${WarmWaveApi}.execute-api.${AWS::Region}.amazonaws.com"
+  TableName:
+    Description: DynamoDB table name
+    Value: !Ref WarmWaveTable
+  BucketName:
+    Description: S3 media bucket name
+    Value: !Ref WarmWaveMediaBucket
