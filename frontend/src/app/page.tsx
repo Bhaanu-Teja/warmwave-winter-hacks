@@ -88,6 +88,7 @@ export default function WarmWaveDashboard() {
   const [briefing, setBriefing] = useState<{ briefing: string; engine: string } | null>(null);
   const [briefingLoading, setBriefingLoading] = useState<boolean>(false);
   const [showArch, setShowArch] = useState<boolean>(false);
+  const [demoMode, setDemoMode] = useState<boolean>(false);
 
   const [formType, setFormType] = useState<EntityType>("NEED");
   const [title, setTitle] = useState<string>("");
@@ -99,6 +100,111 @@ export default function WarmWaveDashboard() {
   const [imageUrl, setImageUrl] = useState<string>("");
 
   const cleanBase = apiUrl.trim().replace(/\/+$/, "");
+
+  const activateDemoMode = useCallback(async () => {
+    setDemoMode(true);
+    setLoading(true);
+    setError("");
+    try {
+      const coords = [
+        { city: "New Delhi", lat: 28.6139, lon: 77.209 },
+        { city: "Lucknow", lat: 26.8467, lon: 80.9462 },
+        { city: "Jaipur", lat: 26.9124, lon: 75.7873 },
+        { city: "Chandigarh", lat: 30.7333, lon: 76.7794 },
+        { city: "Patna", lat: 25.5941, lon: 85.1376 },
+        { city: "Shimla", lat: 31.1048, lon: 77.1734 },
+      ];
+      const liveRadar: CityRadar[] = await Promise.all(
+        coords.map(async (c) => {
+          try {
+            const r = await fetch(
+              `https://api.open-meteo.com/v1/forecast?latitude=${c.lat}&longitude=${c.lon}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code`
+            );
+            const d = await r.json();
+            const cur = d.current;
+            const temp = Number(cur.temperature_2m);
+            const code = Number(cur.weather_code);
+            const fog = code === 45 || code === 48;
+            const risk: CityRadar["risk_level"] =
+              temp <= 4 || (temp <= 7 && fog)
+                ? "SEVERE"
+                : temp <= 10 || fog
+                ? "HIGH"
+                : temp <= 15
+                ? "MODERATE"
+                : "LOW";
+            return {
+              city: c.city,
+              temperature_c: Math.round(temp * 10) / 10,
+              humidity_pct: Number(cur.relative_humidity_2m),
+              wind_kmh: Math.round(Number(cur.wind_speed_10m) * 10) / 10,
+              fog_detected: fog,
+              risk_level: risk,
+              advisory:
+                risk === "SEVERE"
+                  ? "Severe cold-wave/fog alert. Prioritize night shelter beds and thermal blankets."
+                  : risk === "HIGH"
+                  ? "High winter chill risk. Increase evening blanket distribution."
+                  : risk === "MODERATE"
+                  ? "Cool night conditions expected. Pre-position coats at transit hubs."
+                  : "Mild winter conditions. Focus on inventory restocking and shelter readiness.",
+              source: "open-meteo-browser",
+            };
+          } catch {
+            return {
+              city: c.city,
+              temperature_c: 8.5,
+              humidity_pct: 72,
+              wind_kmh: 9.0,
+              fog_detected: false,
+              risk_level: "HIGH",
+              advisory: "High winter chill risk. Increase evening blanket distribution.",
+              source: "demo-fallback",
+            };
+          }
+        })
+      );
+      setRadar(liveRadar);
+      if (items.length === 0) {
+        setItems([
+          {
+            id: "sh-delhi-01",
+            entity_type: "SHELTER",
+            title: "Kashmere Gate Night Shelter (Rain Basera)",
+            description: "24/7 heated winter shelter near ISBT with thermal mats and hot tea.",
+            city: "New Delhi",
+            location: "ISBT Kashmere Gate, Gate 3",
+            contact: "+91-98100-11223",
+            quantity: 45,
+            status: "OPEN",
+            urgency: "INFO",
+            category: "SHELTER_BED",
+            ai_summary: "Active winter shelter in New Delhi with 45 available beds.",
+            created_at: new Date().toISOString(),
+          },
+          {
+            id: "nd-delhi-01",
+            entity_type: "NEED",
+            title: "Urgent blankets needed for elderly group near AIIMS",
+            description: "6 elderly citizens sleeping near the metro underpass in dense fog.",
+            city: "New Delhi",
+            location: "AIIMS Metro Gate 2 Underpass",
+            contact: "Volunteer Arjun",
+            quantity: 8,
+            status: "OPEN",
+            urgency: "CRITICAL",
+            category: "BLANKETS",
+            ai_summary: "CRITICAL priority (Blankets). Elderly individuals exposed to fog; dispatch nearest shelter volunteer.",
+            matched_shelter_name: "Kashmere Gate Night Shelter (Rain Basera)",
+            created_at: new Date().toISOString(),
+          },
+        ]);
+      }
+      setBanner("Interactive Browser Demo Mode active (live Open-Meteo weather + local state).");
+    } finally {
+      setLoading(false);
+    }
+  }, [items.length]);
 
   const loadData = useCallback(async () => {
     if (!cleanBase) return;
@@ -163,13 +269,41 @@ export default function WarmWaveDashboard() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!cleanBase) {
-      setError("Enter your deployed AWS API Gateway URL first.");
+    if (!cleanBase && !demoMode) {
+      setError("Enter your AWS API Gateway URL or click Try Demo above.");
       return;
     }
     setSubmitting(true);
     setError("");
     setBanner("");
+    if (demoMode && !cleanBase) {
+      const text = `${title} ${description}`.toLowerCase();
+      const urgency = text.includes("elderly") || text.includes("urgent") ? "CRITICAL" : "HIGH";
+      const category = text.includes("coat") || text.includes("jacket") ? "WINTER_COATS" : "BLANKETS";
+      const newItem: ReliefItem = {
+        id: Math.random().toString(36).slice(2, 10),
+        entity_type: formType,
+        title,
+        description,
+        city,
+        location: location || city,
+        contact: contact || "Volunteer Desk",
+        quantity: Number(quantity) || 1,
+        status: "OPEN",
+        urgency: formType === "SHELTER" ? "INFO" : urgency,
+        category: formType === "SHELTER" ? "SHELTER_BED" : category,
+        ai_summary: `Triaged ${formType.toLowerCase()} in ${city} as ${urgency} priority (${category}).`,
+        created_at: new Date().toISOString(),
+      };
+      setItems((prev) => [newItem, ...prev]);
+      setTitle("");
+      setDescription("");
+      setLocation("");
+      setContact("");
+      setBanner(`Saved in Demo Mode! AI Triage: ${newItem.urgency}.`);
+      setSubmitting(false);
+      return;
+    }
     try {
       const res = await fetch(`${cleanBase}/items`, {
         method: "POST",
@@ -223,6 +357,10 @@ export default function WarmWaveDashboard() {
   }
 
   async function updateStatus(item: ReliefItem, status: ItemStatus) {
+    if (demoMode && !cleanBase) {
+      setItems((prev) => prev.map((x) => (x.id === item.id ? { ...x, status } : x)));
+      return;
+    }
     if (!cleanBase) return;
     try {
       const res = await fetch(`${cleanBase}/items/${item.id}`, {
@@ -239,6 +377,14 @@ export default function WarmWaveDashboard() {
   }
 
   async function handleGenerateBriefing() {
+    if (demoMode && !cleanBase) {
+      const openNeedsCount = items.filter((i) => i.entity_type === "NEED" && i.status !== "COMPLETED").length;
+      setBriefing({
+        briefing: `1. Priority Dispatch: ${openNeedsCount} active winter need(s) queued for immediate shelter routing.\n2. Supply Routing: Match pledged blankets & winter coats to nearest Rain Basera.\n3. Radar Watch: Monitor Shimla and North India hubs for evening temperature drops.`,
+        engine: "browser-demo-fallback",
+      });
+      return;
+    }
     if (!cleanBase) return;
     setBriefingLoading(true);
     setError("");
@@ -300,6 +446,13 @@ export default function WarmWaveDashboard() {
             >
               <Sparkles className="h-3.5 w-3.5 text-amber-400" />
               Seed Demo
+            </button>
+            <button
+              onClick={activateDemoMode}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-50"
+            >
+              Try Demo
             </button>
             <button
               onClick={() => setShowArch(true)}
@@ -365,7 +518,7 @@ export default function WarmWaveDashboard() {
             </div>
             <button
               onClick={handleGenerateBriefing}
-              disabled={!cleanBase || briefingLoading}
+              disabled={(!cleanBase && !demoMode) || briefingLoading}
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50"
             >
               {briefingLoading ? (
@@ -575,7 +728,7 @@ export default function WarmWaveDashboard() {
 
               <button
                 type="submit"
-                disabled={submitting || !cleanBase}
+                disabled={submitting || (!cleanBase && !demoMode)}
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 py-2.5 text-sm font-semibold text-white shadow-lg shadow-sky-500/20 transition hover:from-sky-500 hover:to-indigo-500 disabled:opacity-50"
               >
                 {submitting ? (
